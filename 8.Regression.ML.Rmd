@@ -1,0 +1,347 @@
+---
+title: "Regression and Machine learning"
+author: "Taeyoung Lee"
+date: "2025-12-23"
+output: 
+  html_document:
+    theme: flatly
+    highlight: tango
+    toc: true
+    toc_float: true
+    number_sections: true
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE)
+
+# 1. 지수 표기법 끄기 
+# (R은 숫자가 너무 작으면 1.2e-05 처럼 표시하는데, 이를 0.000012 처럼 보이게 설정)
+options(scipen = 999)
+
+# 2. 필수 라이브러리 로드
+if(!require(caret)) install.packages("caret")        # 머신러닝 프레임워크
+if(!require(car)) install.packages("car")            # 다중공선성(VIF) 확인
+if(!require(glmnet)) install.packages("glmnet")      # Lasso 회귀
+if(!require(randomForest)) install.packages("randomForest") # 랜덤 포레스트
+if(!require(corrplot)) install.packages("corrplot")  # 상관분석 시각화
+
+library(caret)
+library(car)
+library(glmnet)
+library(randomForest)
+library(corrplot)
+
+```
+
+# 1. Data Preparation 
+
+분석의 첫 단계는 데이터를 불러오고, 분석 목적에 맞게 다듬는 것입니다.
+이번 실습에서는 미국 50개 주의 통계 데이터(`state.x77`)를 사용하여 **'기대 수명(Life Expectancy)'**을 결정하는 요인이 무엇인지 분석합니다.
+
+```{r data_prep}
+# 데이터 로드 (행렬 형태를 데이터프레임으로 변환)
+df_reg <- as.data.frame(state.x77)
+
+# 변수명 변경 (한글 깨짐 방지 및 가독성을 위해 영어 사용)
+# Target (Y, 종속변수): 우리가 예측하고자 하는 값
+colnames(df_reg)[4] <- "LifeExp"    # 기대 수명
+
+# Features (X, 독립변수): 예측을 위해 사용하는 재료
+colnames(df_reg)[3] <- "Illiteracy" # 문맹률 (%)
+colnames(df_reg)[5] <- "Murder"     # 인구 10만 명당 살인 범죄 수
+colnames(df_reg)[6] <- "HS_Grad"    # 고등학교 졸업률 (%)
+
+# 분석에 사용할 변수만 추출하여 새로운 데이터셋 생성
+data_ml <- df_reg[, c("LifeExp", "Illiteracy", "Murder", "HS_Grad")]
+
+# 데이터의 앞부분 6개 행 확인
+head(data_ml)
+
+```
+
+---
+
+# 2. Exploratory Data Analysis 
+
+회귀분석을 수행하기 전에, 변수들끼리 어떤 관계가 있는지 **상관분석(Correlation Analysis)**을 통해 전체적인 지도를 그립니다.
+
+## 상관계수 
+
+두 변수가 함께 움직이는 정도를 나타내는 지표입니다.
+
+* ****: 완벽한 양의 관계 (키가 크면 몸무게도 무조건 늘어남)
+* ****: 완벽한 음의 관계 (담배를 많이 피우면 수명이 무조건 줄어듦)
+* ****: 아무런 관계가 없음
+
+## Correlation Matrix 
+
+```{r cor_matrix}
+# 상관계수 계산
+cor_matrix <- cor(data_ml)
+print(cor_matrix)
+
+```
+
+### 결과 상세 해석
+
+* **LifeExp vs Murder (-0.7808)**:
+* 수치가 -1에 가깝습니다. 즉, **살인율이 높을수록 기대 수명은 아주 강력하게 낮아진다**는 것을 의미합니다.
+
+
+* **LifeExp vs HS_Grad (0.5822)**:
+* 양수입니다. **교육 수준이 높을수록 기대 수명도 높아지는 경향**이 있습니다.
+
+
+* **Illiteracy vs Murder (0.7029)**:
+* **주의!** 문맹률이 높은 곳은 살인율도 높습니다. 독립변수끼리 관계가 너무 깊으면 나중에 분석을 방해할 수 있습니다. (다중공선성 의심)
+
+
+
+## Scatter Plot Matrix 
+
+숫자로 본 관계를 눈으로 직접 확인합니다.
+
+```{r scatter_plot, fig.height=7, fig.width=7}
+# pairs: 모든 변수 쌍의 산점도를 그려줌
+# panel.smooth: 데이터의 흐름선(빨간선)을 추가
+pairs(data_ml, panel = panel.smooth, main = "Scatter Plot Matrix", 
+      col = "steelblue", pch = 19)
+
+```
+
+## Correlation Heatmap 
+
+```{r heatmap, fig.height=6, fig.width=6}
+# corrplot: 상관계수를 색상과 숫자로 시각화
+corrplot(cor_matrix, method = "number", type = "upper", 
+         tl.col = "black", tl.srt = 45, 
+         title = "Correlation Heatmap", mar = c(0,0,1,0))
+
+```
+
+---
+
+# Simple Linear Regression 
+
+가장 단순한 가설부터 검증합니다.
+**"문맹률(Illiteracy) 하나만 알면 기대 수명(LifeExp)을 맞출 수 있을까?"**
+
+$$ Y(\text{LifeExp}) = \beta_0 + \beta_1(\text{Illiteracy}) + \epsilon $$
+
+```{r simple_model}
+fit_simple <- lm(LifeExp ~ Illiteracy, data = data_ml)
+summary(fit_simple)
+
+```
+
+## 결과표 상세 해설 
+
+위의 `summary` 결과는 통계 분석의 성적표입니다. 하나씩 뜯어봅시다.
+
+1. **Residuals (잔차)**: 예측값과 실제값의 차이입니다. Median(중앙값)이 0에 가까울수록 좋습니다.
+2. **Coefficients (회귀계수 - 가장 중요)**:
+* **Estimate (추정치)**:
+* `(Intercept)`: 절편. 문맹률이 0일 때의 기본 기대 수명 (약 72.6세).
+* `Illiteracy` (**-1.5536**): 문맹률이 **1단위(1%) 증가할 때마다**, 기대 수명은 **1.55세 감소**한다는 뜻입니다.
+
+
+* **Std. Error**: 추정치의 신뢰도입니다. 작을수록 좋습니다.
+* **t value (t 통계량)**: `Estimate` 나누기 `Std. Error` 값입니다. 절대값이 클수록(보통 2 이상) 의미가 있습니다.
+* **Pr(>|t|)**:
+* **"이 결과가 우연히 나왔을 확률"**입니다.
+* 값이 ** (0.0000000125)**로 매우 작습니다.
+* 통계적으로 **"문맹률은 기대 수명에 확실히 영향을 미친다"**고 결론 내릴 수 있습니다. (별표 `***`가 3개나 붙었죠!)
+
+
+
+
+3. **Multiple R-squared**:
+* 값 **0.3489**는 이 모델이 전체 기대 수명 변화의 **약 34.9%**를 설명한다는 뜻입니다.
+* 문맹률 하나만으로는 설명력이 다소 부족합니다.
+
+
+
+---
+
+# Multiple Linear Regression 
+
+설명력을 높이기 위해 **살인율(Murder)**과 **고졸 비율(HS_Grad)**을 추가합니다.
+
+$$ Y = \beta_0 + \beta_1(\text{Illiteracy}) + \beta_2(\text{Murder}) + \beta_3(\text{HS_Grad}) $$
+
+```{r multiple_model}
+fit_multi <- lm(LifeExp ~ ., data = data_ml)
+summary(fit_multi)
+
+```
+
+### 다중 회귀분석 결과 심층 분석
+
+1. **변수의 유의성 변화**:
+* **Murder**: P-value가 $0.000...$으로 매우 작음  **매우 유의함**. (계수: -0.28, 살인율이 오르면 수명 감소)
+* **HS_Grad**: P-value가 로 0.05보다 작음  **유의함**. (계수: 0.05, 교육 수준이 오르면 수명 증가)
+* **Illiteracy**:
+* 단순 회귀 때는 유의했으나, 여기서는 P-value가 **0.409**가 되었습니다.
+* **해석**: "살인율과 교육 수준을 고려하고 나니, 문맹률 자체는 기대 수명에 별 영향을 주지 않는다"는 뜻입니다. 문맹률의 영향력이 다른 변수에 흡수된 것입니다.
+
+
+
+
+2. **Adjusted R-squared**:
+* **0.6462 (약 64.6%)**: 변수가 늘어난 것을 감안해도, 설명력이 34%에서 64%로 2배 가까이 좋아졌습니다.
+
+
+
+## Diagnostics 
+
+회귀분석 결과를 믿으려면 4가지 조건(가정)을 통과해야 합니다.
+
+```{r diagnostic_plots, fig.height=7, fig.width=7}
+par(mfrow = c(2, 2))
+plot(fit_multi) 
+par(mfrow = c(1, 1))
+
+```
+
+### 그래프 해석 가이드
+
+1. **Residuals vs Fitted (선형성)**: 빨간 선이 수평이고 점들이 무작위로 퍼져있어야 합니다. (U자 모양이면 안됨  통과)
+2. **Normal Q-Q (정규성)**: 점들이 대각선 점선 위에 붙어있어야 합니다. (잔차가 정규분포를 따름  통과)
+3. **Scale-Location (등분산성)**: 점들이 퍼진 정도가 일정해야 합니다. (나팔꽃 모양이면 안됨  통과)
+4. **Residuals vs Leverage (이상치)**: 빨간 점선(Cook's distance) 바깥으로 나가는 점이 없어야 합니다. ( 통과)
+
+## Multicollinearity (다중공선성, VIF)
+
+독립변수끼리 너무 비슷하면(예: 문맹률과 교육수준) 분석이 왜곡됩니다. 이를 **VIF(분산팽창지수)**로 확인합니다.
+
+```{r vif_check}
+vif(fit_multi)
+
+```
+
+* **기준**: 보통 **10 이상**이면 위험, **5 이상**이면 주의.
+* **결과**: 모두 5 미만이므로 다중공선성 문제는 **없습니다.**
+
+---
+
+# Machine Learning Setup 
+
+이제 통계적 '설명'을 넘어, 미래 데이터를 '예측'하는 **머신러닝** 단계입니다.
+
+### Cross-Validation 이란?
+
+데이터를 한 번만 학습하고 시험 보면 우연히 점수가 잘 나올 수 있습니다(과적합). 이를 막기 위해 데이터를 여러 번 쪼개서 검증합니다.
+
+**[10-Fold Cross-Validation 과정]**
+
+1. 전체 데이터를 10조각으로 나눕니다.
+2. **9조각으로 공부(Train)**하고, 남은 **1조각으로 시험(Test)**을 봅니다.
+3. 이 과정을 10번 반복하여 평균 점수를 냅니다.
+4. 이렇게 하면 데이터가 적어도 신뢰할 수 있는 점수를 얻을 수 있습니다.
+
+```{r cv_setup}
+# method = "cv": 교차 검증 사용
+# number = 10: 10등분 하겠다
+train_control <- trainControl(method = "cv", number = 10)
+
+```
+
+---
+
+# ML Models Comparison 
+
+세 가지 다른 방식의 모델을 경쟁시킵니다.
+
+## Lasso Regression 
+
+* **특징**: "중요하지 않은 변수는 버린다."
+* 수학적으로 패널티를 주어 영향력이 적은 변수의 계수를 **0**으로 만들어 버립니다. (자동 변수 선택)
+* 데이터의 단위(Scale)에 민감하므로 `preProcess = c("center", "scale")`로 표준화를 꼭 해줘야 합니다.
+
+```{r train_lasso}
+set.seed(123) # 결과 재현을 위해 랜덤 시드 고정
+lasso_grid <- expand.grid(alpha = 1, lambda = seq(0.001, 1, length = 100))
+
+model_lasso <- train(LifeExp ~ ., 
+                     data = data_ml, 
+                     method = "glmnet", 
+                     trControl = train_control,
+                     preProcess = c("center", "scale"), 
+                     tuneGrid = lasso_grid)
+
+# Lasso가 선택한 변수 확인 (. 으로 표시된 변수는 제거된 것)
+coef(model_lasso$finalModel, model_lasso$bestTune$lambda)
+
+```
+
+## Random Forest 
+
+* **특징**: "집단지성."
+* 수많은 의사결정나무(Tree)를 만들어서 투표를 합니다.
+* 데이터가 복잡하거나 선형 관계가 아닐 때(비선형) 매우 강력합니다.
+
+```{r train_rf}
+set.seed(123)
+model_rf <- train(LifeExp ~ ., 
+                  data = data_ml, 
+                  method = "rf", 
+                  trControl = train_control,
+                  importance = TRUE) # 변수 중요도 계산
+
+```
+
+## Linear Regression (기준점)
+
+* 비교를 위해 기본 선형 회귀도 교차 검증 환경에서 돌려봅니다.
+
+```{r train_lm}
+set.seed(123)
+model_lm <- train(LifeExp ~ ., 
+                  data = data_ml, 
+                  method = "lm", 
+                  trControl = train_control)
+
+```
+
+---
+
+# Final Conclusion 
+
+## Model Performance (RMSE 비교)
+
+**RMSE (Root Mean Squared Error)**: 예측값과 실제값의 차이(오차)의 평균입니다.
+
+* **낮을수록 좋습니다.** (오차가 적다는 뜻)
+
+```{r comparison_plot, fig.height=5, fig.width=7}
+results <- resamples(list(Linear = model_lm, 
+                          Lasso = model_lasso, 
+                          RandomForest = model_rf))
+
+summary(results)
+bwplot(results, main = "Model Comparison (RMSE: Lower is Better)")
+
+```
+
+### 그래프 해석
+
+* Boxplot의 점(평균)이 **왼쪽에 있을수록** 성능이 좋은 모델입니다.
+* 데이터 개수가 적고(50개), 변수 간 관계가 비교적 단순하기 때문에 복잡한 **Random Forest**보다 단순한 **Linear**나 **Lasso**가 더 좋거나 비슷한 성능을 낼 수 있습니다.
+
+## Variable Importance 
+
+"머신러닝(랜덤 포레스트) 모델은 기대 수명을 예측할 때 무엇을 가장 중요하게 봤을까?"
+
+```{r var_imp, fig.height=4, fig.width=6}
+plot(varImp(model_rf), main = "Variable Importance (Random Forest)")
+
+```
+
+### 최종 요약
+
+1. **통계적 결론**: 기대 수명에 가장 큰 영향을 미치는 것은 **'사회적 안전(Murder)'**과 **'교육 수준(HS_Grad)'**입니다. 문맹률은 이들에 비해 직접적인 영향이 적습니다.
+2. **모델링 결론**: 데이터가 적을 때는 단순한 선형 모델이 강력할 수 있으며, Lasso를 통해 중요한 변수만 골라내는 전략이 유효합니다.
+
+```
+
+```
